@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
+import os
 import re
 import socket
 from typing import Any
@@ -27,6 +29,16 @@ except ImportError:  # Supports direct execution from the package directory.
 
 CHALLENGE_TIMEOUT_SECONDS = 45.0
 SUB_RESEARCH_TIMEOUT_SECONDS = 60.0
+
+LOGGER = logging.getLogger(__name__)
+
+# ── Search backends ──
+# DuckDuckGo needs no key and no quota, so it stays the default. A Tavily key
+# in the environment switches the primary backend; DDG remains the fallback.
+TAVILY_ENDPOINT = "https://api.tavily.com/search"
+TAVILY_TIMEOUT_SECONDS = 20.0
+DUCKDUCKGO_ENDPOINT = "https://html.duckduckgo.com/html/"
+MAX_SEARCH_RESULTS = 10
 
 # ── Finding schema (P5): every claim-carrying finding must be locatable ──
 CONFIDENCE_KNOWN = "已知"
@@ -1147,15 +1159,65 @@ async def fetch_and_extract(url: str) -> str:
     return " ".join(soup.stripped_strings)
 
 
-async def web_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
-    """Search DuckDuckGo's HTML endpoint without requiring an API key."""
-    if not query.strip():
-        return []
+def _search_limit(max_results: int) -> int:
+    return max(1, min(max_results, MAX_SEARCH_RESULTS))
 
+
+async def _tavily_search(
+    query: str,
+    limit: int,
+    api_key: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[dict[str, str]]:
+    """Query Tavily and normalise its results to the shared search shape."""
+    payload = {
+        "query": query,
+        "max_results": limit,
+        "search_depth": "basic",
+        "include_answer": False,
+        "include_raw_content": False,
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    async with httpx.AsyncClient(
+        timeout=TAVILY_TIMEOUT_SECONDS, headers=headers, transport=transport
+    ) as client:
+        response = await client.post(TAVILY_ENDPOINT, json=payload)
+        response.raise_for_status()
+        data = response.json()
+
+    raw_results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(raw_results, list):
+        raise ValueError("Tavily response is missing a results list")
+
+    results: list[dict[str, str]] = []
+    for item in raw_results[:limit]:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url", "")).strip()
+        if not url:
+            continue
+        results.append(
+            {
+                "title": str(item.get("title", "")).strip(),
+                "url": url,
+                "snippet": str(item.get("content", "")).strip(),
+            }
+        )
+    return results
+
+
+async def _duckduckgo_search(
+    query: str,
+    limit: int,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[dict[str, str]]:
+    """Scrape DuckDuckGo's HTML endpoint, which needs no key or account."""
     headers = {"User-Agent": "Mozilla/5.0 (compatible; ResearchAgent/1.0)"}
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=15.0, headers=headers) as client:
-            response = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
+        async with httpx.AsyncClient(
+            follow_redirects=True, timeout=15.0, headers=headers, transport=transport
+        ) as client:
+            response = await client.get(DUCKDUCKGO_ENDPOINT, params={"q": query})
             response.raise_for_status()
     except httpx.HTTPError as exc:
         raise RuntimeError(f"DuckDuckGo search failed: {exc}") from exc
@@ -1174,9 +1236,40 @@ async def web_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
                 "snippet": snippet_node.get_text(" ", strip=True) if snippet_node else "",
             }
         )
-        if len(results) >= max(1, min(max_results, 10)):
+        if len(results) >= limit:
             break
     return results
+
+
+async def web_search(
+    query: str,
+    max_results: int = 5,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[dict[str, str]]:
+    """Search the web, preferring Tavily when ``TAVILY_API_KEY`` is set.
+
+    DuckDuckGo stays the default because it needs no key and no quota. Tavily
+    is used only when a key is configured; if that request fails or comes back
+    empty, the search falls back to DuckDuckGo instead of failing the pipeline.
+    """
+    if not query.strip():
+        return []
+
+    limit = _search_limit(max_results)
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if api_key:
+        try:
+            results = await _tavily_search(query, limit, api_key, transport=transport)
+        except (httpx.HTTPError, ValueError) as exc:
+            LOGGER.warning("Tavily search failed (%s); falling back to DuckDuckGo", exc)
+        else:
+            if results:
+                return results
+            LOGGER.warning(
+                "Tavily returned no results for %r; falling back to DuckDuckGo", query[:80]
+            )
+
+    return await _duckduckgo_search(query, limit, transport=transport)
 
 
 async def _call_llm(llm_client: Any, prompt: str, temperature: float, role: str = "creative") -> str:
