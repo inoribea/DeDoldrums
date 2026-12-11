@@ -22,13 +22,13 @@ Adult streaked shearwaters hold a map sense of where land lies. Juveniles lack i
 
 Built on [GenericAgent](https://github.com/lsdefine/GenericAgent), pipeline structure from [STORM](https://arxiv.org/abs/2402.14207).
 
-## What's actually enforced
+## Checks
 
-Most research agents stop at search, summarize, cite. Two things here live in code rather than in a prompt that asks the model to cooperate.
+Most research agents run search, summarize, cite. This project puts two checks in code rather than in a prompt.
 
-**The gate.** After synthesis the state machine will not move to the report stage until two separate conditions hold: at least one finding has been through the `challenge` tool, and `document_audit` has either passed or recorded a specific reason for accepting its gaps. The check is at `handler.py:343` and it is a `return None`. "Please double-check your work" is a sentence a model can ignore; a blocked transition is not. Findings that come back flagged stay flagged and carry into the final brief with a note attached.
+The first runs before the report. After synthesis the state machine does not advance to the report stage until two conditions hold: at least one finding has gone through the `challenge` tool, and `document_audit` has either passed or recorded a specific reason for accepting its gaps. The decision is at `handler.py:343` and it is a `return None`, so a prompt-level instruction cannot bypass it. Findings that come back flagged stay flagged and carry into the final brief.
 
-**The ledger.** Every claim is stored with a source URL and a confidence label. A claim that arrives without a source gets downgraded to "guess" at ingestion (`tools.py:60`). Grounding becomes a check against a ledger instead of trusting the model to remember where it read something.
+The second is the source record. Every claim is stored with a source URL and a confidence label; a claim without a source is downgraded to "guess" at ingestion (`tools.py:60`). Citation checking therefore reads from a table instead of relying on the model's recollection.
 
 ## Pipeline
 
@@ -52,14 +52,14 @@ pip install -r requirements.txt                     # three packages
 cp .env.example .env
 ```
 
-CLI:
+### CLI
 
 ```bash
 python main.py "What is the real timeline for quantum computing to break RSA?"
 python main.py --goal --budget 30 "Comparing feasible AGI governance frameworks"
 ```
 
-Web UI:
+### Web UI
 
 ```bash
 python bridge.py                     # → http://127.0.0.1:18765
@@ -67,7 +67,7 @@ python bridge.py                     # → http://127.0.0.1:18765
 
 Live pipeline view, collapsible thinking log, streaming output.
 
-Docker:
+### Docker
 
 ```bash
 docker compose up -d                 # → http://localhost:18765
@@ -86,17 +86,17 @@ LLM_CONVERSATIONAL=openai/gpt-5.5-mini       # user interaction, final report
 LLM_CONTENT_REVIEW=openai/gpt-5.5            # challenge and audit
 ```
 
-A role you don't configure inherits `LLM_TOOL_CALLING`. Which means that by default your reviewer is the same model as your orchestrator, and that is a weaker setup than two model families checking each other. If you care about the gate, set it.
+A role that is not configured separately inherits the `LLM_TOOL_CALLING` model, so the review step runs on the same model as orchestration by default. Review across model families requires pointing `LLM_CONTENT_REVIEW` at a different model.
 
-Seven providers (OpenAI, Anthropic, DeepSeek, Kimi, Zhipu, Google, any OpenAI-compatible endpoint) across five API shapes. Calls go out as plain HTTP through httpx.
+Seven providers (OpenAI, Anthropic, DeepSeek, Kimi, Zhipu, Google, any OpenAI-compatible endpoint) across five API shapes. Calls go out over plain HTTP through httpx, with no vendor SDK.
 
 ## Search
 
-Search uses DuckDuckGo's HTML endpoint by default. No key, no signup, no quota, so a lightweight setup needs no search account at all.
+Search uses DuckDuckGo's HTML endpoint by default: no key, no account, no quota, so a lightweight setup needs no search service.
 
-Set `TAVILY_API_KEY` in `.env` and searches go through Tavily instead. The results are cleaner and it hits far fewer 403s, at the cost of a limited free tier (1,000 queries a month). If a Tavily request fails or comes back empty, the call logs a warning and falls back to DuckDuckGo rather than breaking the run.
+Set `TAVILY_API_KEY` in `.env` to call Tavily instead. Results are cleaner and there are far fewer 403s, at the cost of a limited free tier (1,000 queries a month). If a Tavily request fails or returns nothing, the call logs a warning and falls back to DuckDuckGo rather than aborting the run.
 
-Both paths can be rate limited. When DuckDuckGo returns nothing, that lens has no material to work with and the model is left with its own memory, which shows up later as extra "guess" labels in the brief.
+Both backends are subject to rate limits. When DuckDuckGo returns an empty list, that lens has no retrieved material and falls back on the model's own knowledge, which usually produces more guess-labelled claims in the brief.
 
 ## Tools
 
@@ -132,29 +132,25 @@ Both paths can be rate limited. When DuckDuckGo returns nothing, that lens has n
 
 ## Background
 
-The pipeline is STORM's four-stage structure with two changes. Lenses are generated from live search results instead of picked from a fixed list, and the adversarial check sits after synthesis. GenericAgent supplied the `StepOutcome` dispatch pattern, goal mode, and the skeleton of the layered memory. The optional human checkpoint comes from Co-STORM. The generator/verifier idea behind the pre-report check is from Caesar (Liang et al., 2026). Contradiction mapping came out of the community fork [storm-research-method](https://github.com/kamilwpaczce-svg/storm-research-method).
+The pipeline keeps STORM's four stages. Two things changed: lenses are generated from live search results instead of picked from a fixed list, and the adversarial check sits after synthesis. GenericAgent supplied the `StepOutcome` dispatch pattern, goal mode, and the skeleton of the layered memory. The optional human checkpoint comes from Co-STORM. The generator/verifier idea behind the pre-report check is from Caesar (Liang et al., 2026). Contradiction mapping came out of the community fork [storm-research-method](https://github.com/kamilwpaczce-svg/storm-research-method).
 
-## Two 2026 papers
+## Two 2026 preprints
 
-I found these after building this, and they describe the problem it was built around.
+Both preprints below describe the same failure modes. They were found after this project was built.
 
-[**From Fluent to Verifiable**](https://arxiv.org/abs/2602.13855) argues that once reports are cheap to produce, auditability becomes the bottleneck, and proposes measuring it directly: provenance coverage, provenance soundness, contradiction transparency, audit effort.
+[**From Fluent to Verifiable**](https://arxiv.org/abs/2602.13855) argues that once report generation gets cheap, the bottleneck moves to auditability, and proposes measuring it directly: provenance coverage, provenance soundness, contradiction transparency, audit effort.
 
-[**Cited but Not Verified**](https://arxiv.org/abs/2605.06635) tested 14 models. Links resolved more than 94% of the time and stayed on topic more than 80% of the time, while the cited page actually supported the claim only 39% to 77% of the time. It also found that fact-check accuracy drops about 42% as tool calls go from 2 to 150, so searching more made citations worse.
+[**Cited but Not Verified**](https://arxiv.org/abs/2605.06635) tested 14 models. Links resolved more than 94% of the time and stayed on topic more than 80% of the time, while the cited page actually supported the claim only 39% to 77% of the time. A separate ablation found fact-check accuracy dropping about 42% as tool calls go from 2 to 150.
 
-`document_audit` and the ten-triple cap on sub-agent output are aimed at those two failures. No code here comes from either paper.
+`document_audit` and the ten-triple cap on sub-agent output correspond to those two failure modes. No code here comes from either paper.
 
-## Limits
+## Known limits
 
-Things this doesn't do, so you find out here instead of at 2am.
-
-- No benchmark numbers. It has not been run against DeepResearch Bench or GAIA, so there is no evidence it writes better reports than anything else. The claim on offer is smaller: it tells you where its own evidence is weak.
-- The audit is bounded. Claim-to-source checking covers five claims per run (`tools.py:56`). Everything past that is labelled `weakly_supported` rather than verified. That's cost traded for coverage, and it means a long report gets partial coverage.
-- Sub-agents get one turn. `sub_research` pre-fetches a single search per lens and asks the model once. No tool loop, no follow-up question, no page reading inside the sub-agent.
-- The reviewer is a model. `skeleton` cuts anchoring on wording and `grounding` puts retrieved sources in front of the critic, but a same-family critic agreeing with you isn't independent verification. The prompt says so, and the evidence notes in the brief say so.
-- Rate limits will cut your search off. DuckDuckGo especially. See above.
-
-None of that is a roadmap. It's what's in the repo today.
+- No benchmark results. The project has not been run against DeepResearch Bench or GAIA, so there is no evidence its reports beat other systems. What can be said is narrower: it marks the parts of its own evidence that are weak.
+- Audit coverage is bounded. Claim-to-source checking covers five claims per run (`tools.py:56`); the rest are labelled `weakly_supported` rather than verified. This is a cost and coverage tradeoff, and a long report gets partial coverage.
+- Sub-agents run a single turn. `sub_research` pre-fetches one search per lens and calls the model once. No tool loop, no follow-up question, no page reading inside the sub-agent.
+- The reviewer is still a model. `skeleton` reduces anchoring on wording and `grounding` puts retrieved sources in front of the critic, but agreement from a same-family model is not independent verification. Both the prompt and the citation notes in the brief say so.
+- Search backends are subject to rate limits. See above.
 
 ## Credits
 
@@ -165,7 +161,3 @@ None of that is a roadmap. It's what's in the repo today.
 [Co-STORM](https://arxiv.org/abs/2408.15232) (Jiang et al., EMNLP 2024, Stanford OVAL): human participation and steering, where the checkpoint comes from.
 
 **Caesar** (Liang et al., 2026): the generator/verifier loop behind the pre-report check.
-
-## License
-
-[MIT](LICENSE)

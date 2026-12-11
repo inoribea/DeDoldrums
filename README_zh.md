@@ -22,13 +22,13 @@
 
 基于 [GenericAgent](https://github.com/lsdefine/GenericAgent) 构建，受 [STORM](https://arxiv.org/abs/2402.14207) 启发。
 
-## 会拦住你的两件事
+## 检查机制
 
-多数研究 agent 停在搜索、摘要、引用。这里有两处是真的会拦住人，写死在代码里，不是提示词里求模型配合。
+多数研究 agent 的流程是搜索、摘要、引用三步。这个项目在中间加了两处代码级检查，不依赖模型自觉。
 
-**报告前的那道检查。** 综合完之后，状态机不会往下走，除非两件事同时成立：至少一条发现被 `challenge` 工具挑过毛病，并且 `document_audit` 要么通过、要么留下一条具体的降级理由。判断在 `handler.py:343`，写的是 `return None`。「请仔细检查一下」这种话模型可以不理，走不到下一阶段是真的走不到。被挑出问题的发现会带着标记进最终简报。
+第一处位于报告生成之前。综合完成后，状态机不会进入报告阶段，直到两条同时满足：至少一条发现被 `challenge` 工具挑过问题，`document_audit` 通过或记录了具体的降级理由。判定在 `handler.py:343`，是一个 `return None`，提示词层面的绕过对它无效。被标出问题的发现会带标记进入最终简报。
 
-**每条断言的记录。** 论断入库时带来源 URL 和置信度。没来源的，进库那一刻自动降成「猜测」（`tools.py:60`）。所以接地是查账，不是指望模型自己记得引用过什么。
+第二处是论断的来源记录。每条论断入库时带来源 URL 和置信度，缺来源的在入库时自动降为「猜测」（`tools.py:60`）。引用核对因此是查表，不依赖模型回忆。
 
 ## 管线
 
@@ -41,9 +41,9 @@ Stage 3.5  挑战与审计   没挑过、没审过就停在这
 Stage 4    最终简报
 ```
 
-Stage 3.5 会并发跑四种挑战：逻辑漏洞、隐藏假设、缺失证据、替代解释。挑战默认交给独立的评审角色；带 `skeleton` 时先把论断剥成逻辑骨架再评，带 `grounding` 时先检索一手来源再评。
+Stage 3.5 并发执行四种挑战：逻辑漏洞、隐藏假设、缺失证据、替代解释。挑战交给独立的评审角色执行；带 `skeleton` 时先把论断剥成逻辑骨架再评，带 `grounding` 时先检索一手来源再评。
 
-## 跑起来
+## 安装
 
 ```bash
 git clone https://github.com/inoribea/DeDoldrums.git && cd DeDoldrums
@@ -52,14 +52,14 @@ pip install -r requirements.txt                     # 3 个包
 cp .env.example .env
 ```
 
-命令行：
+### 命令行
 
 ```bash
 python main.py "量子计算对 RSA 的真实威胁时间线是什么？"
 python main.py --goal --budget 30 "比较可行的 AGI 治理框架"
 ```
 
-网页：
+### 网页
 
 ```bash
 python bridge.py                     # → http://127.0.0.1:18765
@@ -67,7 +67,7 @@ python bridge.py                     # → http://127.0.0.1:18765
 
 管线实时可视化，思考日志可折叠，输出走流式。
 
-Docker：
+### Docker
 
 ```bash
 docker compose up -d                 # → http://localhost:18765
@@ -77,7 +77,7 @@ docker compose up -d                 # → http://localhost:18765
 
 ## 配置
 
-四个角色可以各用各的模型，格式 `提供商/模型ID`。
+四个角色可以分别指定模型，格式 `提供商/模型ID`。
 
 ```bash
 LLM_TOOL_CALLING=openai/gpt-5.5              # 调度，工具选择
@@ -86,17 +86,17 @@ LLM_CONVERSATIONAL=openai/gpt-5.5-mini       # 交互，收尾报告
 LLM_CONTENT_REVIEW=openai/gpt-5.5            # 挑战与审计
 ```
 
-没配的角色跟着 `LLM_TOOL_CALLING` 走。也就是说，你不显式指别的模型，评审和调度就是同一个模型，这比双家族互评弱一档。在意的话就配。
+未单独配置的角色沿用 `LLM_TOOL_CALLING` 的模型，因此默认情况下评审与调度使用同一个模型。需要跨模型家族评审时，把 `LLM_CONTENT_REVIEW` 指向另一家的模型。
 
-支持的提供商有七个（OpenAI、Anthropic、DeepSeek、Kimi、智谱、Google、任意 OpenAI 兼容），对应五种 API 形态。调用直接用 httpx 打 HTTP，不套 SDK。
+支持的提供商有七个（OpenAI、Anthropic、DeepSeek、Kimi、智谱、Google、任意 OpenAI 兼容），对应五种 API 形态。调用通过 httpx 直接发 HTTP 请求，不依赖各家 SDK。
 
 ## 搜索
 
-默认走 DuckDuckGo 的 HTML 接口。不用 key，不用注册，没有额度，轻量项目不必先去哪个平台开户。
+默认使用 DuckDuckGo 的 HTML 接口：不需要 key，不需要注册，也没有额度限制，轻量项目不必额外开搜索账号。
 
-`.env` 里填了 `TAVILY_API_KEY` 就改走 Tavily。返回更干净，也更少撞 403，代价是免费额度有限，每月 1000 次查询。填了但请求失败、或者返回空结果，会打一条 warning 再回落到 DuckDuckGo，不会让整轮研究崩掉。
+在 `.env` 中配置 `TAVILY_API_KEY` 后改为调用 Tavily。结果更干净，403 也更少，代价是免费额度有限（每月 1000 次查询）。Tavily 请求失败或返回空结果时会打印一条 warning 并回落到 DuckDuckGo，不会中断整轮研究。
 
-两条路都怕限流。DDG 返回空列表的时候，那个视角就没有材料可用，只剩模型自己的记忆，简报里会因此多出几条「猜测」。
+两个后端都受速率限制影响。DuckDuckGo 返回空列表时，对应的透镜拿不到检索材料，只能依赖模型已有知识，这部分内容在简报里通常以「猜测」标注。
 
 ## 工具
 
@@ -104,7 +104,7 @@ LLM_CONTENT_REVIEW=openai/gpt-5.5            # 挑战与审计
 |:---|:---|
 | `explore` | 搜索（Tavily 或 DuckDuckGo）、记忆检索、指定 URL 深读 |
 | `reflect` | 拿一个透镜（动态或静态）重新看已有发现 |
-| `challenge` | 四模式对抗：逻辑、假设、证据、替代解释，并发跑 |
+| `challenge` | 四模式对抗：逻辑、假设、证据、替代解释，并发执行 |
 | `crystallize` | 把值得留下的洞察写进分层记忆，跨会话复用 |
 | `sub_research` | 扇出子代理，按透镜预取搜索后并发做单轮分析，每个任务最多回传 10 条 `(claim, source_url, confidence)` |
 | `document_audit` | 出简报前对整份文档过六项：来源可定位、反例、盲点诚实度、标签正确、透镜覆盖、claim-source 支持度。每条 claim 判成 supported / weakly_supported / unsupported / wrong_source / missing_source |
@@ -132,29 +132,25 @@ LLM_CONTENT_REVIEW=openai/gpt-5.5            # 挑战与审计
 
 ## 背景
 
-管线是 STORM 的四段结构，改了两处：视角从实时搜索结果生成，不从固定列表里挑；对抗检查放在综合之后。GenericAgent 给的是 `StepOutcome` 派发、Goal Mode 和分层记忆的骨架。可选的人工检查点来自 Co-STORM。报告前那道检查的 generator/verifier 思路来自 Caesar（Liang et al., 2026）。社区衍生版 [storm-research-method](https://github.com/kamilwpaczce-svg/storm-research-method) 贡献了矛盾映射的做法。
+管线沿用 STORM 的四段结构，改动集中在两处：视角由实时搜索结果生成，不从固定列表里挑；对抗检查放在综合之后。GenericAgent 提供 `StepOutcome` 派发、Goal Mode 和分层记忆的骨架。可选的人工检查点来自 Co-STORM。报告前那道检查的 generator/verifier 思路来自 Caesar（Liang et al., 2026）。社区衍生版 [storm-research-method](https://github.com/kamilwpaczce-svg/storm-research-method) 贡献了矛盾映射的做法。
 
-## 2026 的两篇论文
+## 2026 年的两篇预印本
 
-这两篇是做完才看到的，说的正是这个仓库想解决的问题。
+下面两篇预印本讨论的是同一类失败模式，本项目完成后才检索到。
 
-[**From Fluent to Verifiable**](https://arxiv.org/abs/2602.13855) 认为报告变便宜之后，瓶颈转移到可审计性，应该直接量：来源覆盖率、来源可靠性、矛盾透明度、审计成本。
+[**From Fluent to Verifiable**](https://arxiv.org/abs/2602.13855) 认为报告生成成本下降后，瓶颈转移到可审计性，并主张直接度量四项指标：来源覆盖率、来源可靠性、矛盾透明度、审计成本。
 
-[**Cited but Not Verified**](https://arxiv.org/abs/2605.06635) 测了 14 个模型：链接能打开的比例超过 94%，主题相关超过 80%，但被引页面真的支持那句断言的只有 39% 到 77%。它还发现工具调用从 2 次涨到 150 次，事实核查准确率平均掉 42%，搜得越多引用越不准。
+[**Cited but Not Verified**](https://arxiv.org/abs/2605.06635) 测试了 14 个模型：链接可访问率超过 94%，主题相关率超过 80%，但被引页面真正支持原断言的仅 39% 到 77%。另一项消融显示，工具调用从 2 次增加到 150 次时，事实核查准确率平均下降 42%。
 
-`document_audit` 和子代理回传上限 10 条，针对的就是这两个问题。代码没有一处来自这两篇。
+`document_audit` 与子代理回传上限 10 条对应上述两类问题。代码未取自这两篇论文。
 
-## 边界
+## 已知限制
 
-几件它不做的事，免得你自己撞上。
-
-- 没有跑分。没上过 DeepResearch Bench 或 GAIA，所以没有任何证据说它写的报告比别家好。它能给的说法小一点：它会告诉你自己的证据弱在哪。
-- 审计是有界的。claim 和来源的比对一轮只查 5 条（`tools.py:56`），后面的标 `weakly_supported`，不算验过。这是拿成本换覆盖，报告一长就只有部分覆盖。
-- 子代理只有一轮。`sub_research` 给每个视角预取一次搜索，问模型一次。没有工具循环，没有追问，子代理不读页面。
-- 评审还是模型。`skeleton` 能切掉措辞层的锚定，`grounding` 能把检索到的原文摆到评审面前，但同族模型说你对，不算独立验证。提示词里写了这句，简报里的引用标注也写了。
-- 限流会掐搜索。DDG 尤其容易，见上。
-
-这些不是路线图，是今天仓库里的样子。
+- 没有基准测试结果。未在 DeepResearch Bench 或 GAIA 上运行，无法证明报告质量优于其他系统。可以确认的只是它会标出自身证据较弱的部分。
+- 审计覆盖有上限。claim 与来源的比对每轮最多检查 5 条（`tools.py:56`），其余标记为 `weakly_supported`，不计为已验证。这是成本与覆盖的折中，长报告只能得到部分覆盖。
+- 子代理只运行单轮。`sub_research` 为每个透镜预取一次搜索并调用模型一次，没有工具循环、追问或页面读取。
+- 评审仍然是模型。`skeleton` 减少措辞层面的锚定，`grounding` 把检索到的原文交给评审，但同族模型的肯定不构成独立验证。提示词和简报中的引用标注都会说明这一点。
+- 搜索后端受速率限制影响，见上。
 
 ## 致谢
 
@@ -165,7 +161,3 @@ LLM_CONTENT_REVIEW=openai/gpt-5.5            # 挑战与审计
 [Co-STORM](https://arxiv.org/abs/2408.15232)（Jiang et al., EMNLP 2024, Stanford OVAL）：人类参与和引导那条线，人工检查点从这里来。
 
 **Caesar**（Liang et al., 2026）：generator/verifier 对抗循环，报告前那道检查从这里来。
-
-## 许可
-
-[MIT](LICENSE)
