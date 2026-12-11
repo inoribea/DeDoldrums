@@ -10,11 +10,11 @@
 
 # DeDoldrums
 
-> **Know your shore by storm.**
+> **Hold your shore through the storm.**
 >
-> *The streaked shearwater survives typhoons not by bravery, but by bearings.*
+> *The streaked shearwater survives typhoons not by strength, but by bearings.*
 >
-> **Don't flee uncertainty. Don't chase it. Navigate it—with the shore in mind.**
+> **Don't flee uncertainty. Don't chase it. Navigate it, with the shore in mind.**
 
 一个研究 agent。报告里的关键论断没有来源、没被挑战过，它就不出报告。
 
